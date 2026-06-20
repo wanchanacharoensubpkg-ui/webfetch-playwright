@@ -21,6 +21,7 @@ from selenium.common.exceptions import (
     TimeoutException,
     WebDriverException,
 )
+import undetected_chromedriver as uc
 
 
 # --------------------------------------------------------------------------- #
@@ -56,53 +57,50 @@ class FetchRequest(BaseModel):
 # --------------------------------------------------------------------------- #
 #  Selenium driver setup
 # --------------------------------------------------------------------------- #
-def setup_chrome_driver() -> webdriver.Chrome:
-    """Create a head‑less Chrome driver with sane defaults."""
-    chrome_options = Options()
-    chrome_options.add_argument("--headless")
-    chrome_options.add_argument("--no-sandbox")
-    chrome_options.add_argument("--disable-dev-shm-usage")
-    chrome_options.add_argument("--disable-gpu")
-    chrome_options.add_argument("--window-size=1920,1080")
-    chrome_options.add_argument(
+def setup_chrome_driver():
+
+    options = uc.ChromeOptions()
+
+    options.add_argument("--headless=new")
+    options.add_argument("--no-sandbox")
+    options.add_argument("--disable-dev-shm-usage")
+    options.add_argument("--disable-blink-features=AutomationControlled")
+    options.add_argument("--window-size=1920,1080")
+
+    options.add_argument(
         "--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36"
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
     )
 
-    # Optional custom binary / driver locations from .env
-    chrome_binary_path = os.getenv("CHROME_BINARY_PATH")
-    if chrome_binary_path and os.path.exists(chrome_binary_path):
-        chrome_options.binary_location = chrome_binary_path
+    driver = uc.Chrome(
+        options=options,
+        version_main=148   # 👈 ตรงกับ Chrome ของเครื่อง
+    )
 
-    driver_paths = [
-        os.getenv("CHROME_DRIVER_PATH"),
-        "/opt/homebrew/bin/chromedriver",
-        "/usr/local/bin/chromedriver",
-        "/usr/bin/chromedriver",
-        "./chromedriver",
-        "chromedriver",
-    ]
+    # stealth javascript
+    driver.execute_script("""
+        Object.defineProperty(navigator, 'webdriver', {get: () => undefined})
+    """)
 
-    service = None
-    for p in filter(None, driver_paths):
-        if os.path.exists(p):
-            service = Service(executable_path=p)
-            break
+    driver.execute_script("""
+        window.navigator.chrome = {
+            runtime: {}
+        }
+    """)
 
-    if service is None:
-        # Let Selenium try its own resolution (e.g. webdriver‑manager or PATH)
-        service = Service()
+    driver.execute_script("""
+        Object.defineProperty(navigator, 'languages', {
+            get: () => ['en-US','en']
+        })
+    """)
 
-    try:
-        driver = webdriver.Chrome(service=service, options=chrome_options)
-        return driver
-    except WebDriverException as exc:
-        logger.error(f"Failed to initialise Chrome driver: {exc}")
-        raise HTTPException(
-            status_code=500,
-            detail="Failed to initialise web driver – check server logs."
-        )
+    driver.execute_script("""
+        Object.defineProperty(navigator, 'plugins', {
+            get: () => [1,2,3,4,5]
+        })
+    """)
 
+    return driver
 
 # --------------------------------------------------------------------------- #
 #  Helper – wait for the DOM to stop changing (JS guard)
@@ -147,7 +145,95 @@ def _wait_for_dom_stable(driver: webdriver.Chrome, timeout: int) -> None:
 
     logger.debug("DOM did not fully stabilise within the timeout.")
 
-   
+
+def _handle_cloudflare_verify(driver, url):
+
+    if "solscan.io" not in url :
+        return
+
+    verify_keywords = [
+        "verify you are human",
+        "checking your browser",
+        "cloudflare"
+    ]
+
+    for attempt in range(4):
+
+        html = driver.page_source.lower()
+
+        if not any(k in html for k in verify_keywords):
+            logger.info("Verify passed")
+            return
+
+        logger.info(f"Cloudflare verify detected (try {attempt+1})")
+
+        time.sleep(5)
+
+        try:
+            driver.execute_script(
+                "window.scrollTo(0, document.body.scrollHeight)"
+            )
+            time.sleep(1)
+            driver.execute_script("window.scrollTo(0,0)")
+        except:
+            pass
+
+        driver.refresh()
+
+        try:
+            WebDriverWait(driver, 20).until(
+                lambda d: d.execute_script(
+                    "return document.readyState"
+                ) == "complete"
+            )
+            # รอ Cloudflare verify
+            WebDriverWait(driver, 30).until(
+                lambda d: "just a moment" not in d.page_source.lower()
+    )
+        except:
+            pass
+
+        time.sleep(3)
+
+    logger.warning("Verify still present")
+
+# def _handle_cloudflare_verify(driver, url):
+
+#     if "solscan.io" not in url and "hyperevmscan.io" not in url:
+#         return
+
+#     verify_keywords = [
+#         "verify you are human",
+#         "checking your browser",
+#         "cloudflare",
+#         "just a moment"
+#     ]
+
+#     time.sleep(8)  # ให้ Cloudflare โหลดก่อน
+
+#     for attempt in range(3):
+
+#         html = driver.page_source.lower()
+
+#         if not any(k in html for k in verify_keywords):
+#             logger.info("Verify passed")
+#             return
+
+#         logger.info(f"Cloudflare verify detected (try {attempt+1})")
+
+#         try:
+#             WebDriverWait(driver, 60).until(
+#                 lambda d: all(k not in d.page_source.lower() for k in verify_keywords)
+#             )
+#             logger.info("Cloudflare cleared")
+#             return
+#         except:
+#             logger.warning("Still verifying...")
+
+#         time.sleep(5)
+
+#     logger.error("Cloudflare verify failed")
+
 # --------------------------------------------------------------------------- #
 #  Main fetch routine – now with optional JS guard
 # --------------------------------------------------------------------------- #
@@ -164,6 +250,7 @@ def fetch_html_content(url: str, wait_time: int = 10, run_js: bool = True) -> st
         driver.set_page_load_timeout(30)
         driver.get(url)
 
+        _handle_cloudflare_verify(driver, url)
         # --------------------------------------------------- #
         # 1️⃣ Wait for the basic page load (document ready)
         # --------------------------------------------------- #
@@ -336,4 +423,4 @@ async def fetch_url_post(request: FetchRequest):
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+    uvicorn.run(app, host="0.0.0.0", port=8003)

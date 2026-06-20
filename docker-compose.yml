@@ -5,14 +5,12 @@ services:
     build: .
     container_name: web-fetcher
     ports:
-      - "8000:8000"
+      - "8003:8003"
     environment:
       - TZ=Asia/Bangkok
-      - CHROME_BINARY_PATH=/usr/bin/google-chrome
-      - CHROME_DRIVER_PATH=/usr/local/bin/chromedriver
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      test: ["CMD", "curl", "-f", "http://localhost:8003/"]
       interval: 30s
       timeout: 10s
       retries: 3

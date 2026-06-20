@@ -1,0 +1,9 @@
+services:
+  - type: web
+    name: webfetch-playwright
+    env: python
+    buildCommand: |
+      pip install -r requirements.txt
+      playwright install chromium
+    startCommand: uvicorn main1:app --host 0.0.0.0 --port $PORT
+    
