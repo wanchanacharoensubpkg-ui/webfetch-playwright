@@ -74,7 +74,7 @@ def setup_chrome_driver():
 
     driver = uc.Chrome(
         options=options,
-        version_main=148   # 👈 ตรงกับ Chrome ของเครื่อง
+        version_main=128   # ตรงกับ Chrome ของ VM
     )
 
     # stealth javascript
